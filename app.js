@@ -58,16 +58,35 @@ async function run(fn, okMsg) {
 
 /* --------------------------------- Modal -------------------------------- */
 
+let modalInHistory = false, backPending = false;
 function openModal(title, html, onMount) {
   $('#modalTitle').textContent = title;
   $('#modalBody').innerHTML = html;
   $('#modal').hidden = false;
   document.body.classList.add('modal-open');
+  $('#modalBody').scrollTop = 0;
+  // O botão "voltar" do telemóvel fecha o painel em vez de sair da app
+  if (!modalInHistory && !backPending) { history.pushState({ modal: true }, ''); modalInHistory = true; }
   if (onMount) onMount($('#modalBody'));
   const first = $('#modalBody input:not([type=hidden]), #modalBody select, #modalBody textarea');
   if (first && window.matchMedia('(min-width: 700px)').matches) first.focus();
 }
-function closeModal() { $('#modal').hidden = true; document.body.classList.remove('modal-open'); $('#modalBody').innerHTML = ''; }
+function hideModal() { $('#modal').hidden = true; document.body.classList.remove('modal-open'); $('#modalBody').innerHTML = ''; }
+function closeModal() {
+  hideModal();
+  // Só se anda para trás no histórico se não se abriu logo outro painel a seguir
+  if (modalInHistory) setTimeout(() => {
+    if ($('#modal').hidden && modalInHistory) { modalInHistory = false; backPending = true; history.back(); }
+  }, 0);
+}
+window.addEventListener('popstate', () => {
+  if (backPending) {
+    backPending = false;
+    if (!$('#modal').hidden) { history.pushState({ modal: true }, ''); modalInHistory = true; }
+    return;
+  }
+  if (modalInHistory) { modalInHistory = false; hideModal(); }
+});
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('[data-close]')) closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
 
