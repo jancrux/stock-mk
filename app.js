@@ -56,20 +56,19 @@ function computeCosts() {
     outs.forEach(m => {
       let c = 0;
       for (let k = Math.abs(Math.round(effectOf(m))); k > 0; k--) { const u = p < ins.length ? ins[p++] : null; c += u == null ? m.pvp * pct : u; }
-      if (m.type === 'Venda') S.cost.set(m.id, round2(c));
+      if (m.type === 'Venda') S.cost.set(m.id, m.buy != null ? round2(Math.abs(m.qty) * m.pvp * (1 - m.buy)) : round2(c));
     });
     S.left.set(code, ins.slice(p));
   });
 }
 /** Lucro estimado de uma venda já registada. */
 const marginOfMove = m => (m.type !== 'Venda' ? 0 : S.cost.has(m.id) ? round2(valueOf(m) - S.cost.get(m.id)) : marginOf(m, S.config.costPct));
-/** Custo estimado de uma linha ainda por guardar: usa as unidades em stock e, a partir daí, a % do PVP. */
-function draftCost(code, qty, pvp) {
-  const left = S.left.get(code) || [], pct = S.config.costPct / 100;
-  let c = 0;
-  for (let k = 0; k < qty; k++) c += left[k] == null ? pvp * pct : left[k];
-  return round2(c);
+/** Desconto de compra (%) sugerido para uma venda nova: o da unidade mais antiga em stock; sem isso, o das Definições. */
+function defaultBuy(code, pvp) {
+  const u = (S.left.get(code) || [])[0];
+  return u != null && pvp > 0 ? Math.min(100, Math.max(0, Math.round((1 - u / pvp) * 100))) : 100 - S.config.costPct;
 }
+const BUY_OPTS = [50, 40];
 
 function toast(msg, kind = '') {
   const t = $('#toast');
@@ -379,7 +378,7 @@ function addLine(code) {
   const R = S.reg;
   const ex = R.lines.find(l => l.code === code);
   if (ex) ex.qty += 1;
-  else R.lines.push({ code, qty: 1, pvp: p.pvp, disc: R.disc });
+  else R.lines.push({ code, qty: 1, pvp: p.pvp, disc: R.disc, buy: defaultBuy(code, p.pvp) });
 }
 
 function viewRegister(v) {
@@ -393,7 +392,7 @@ function viewRegister(v) {
       <div class="two">
         <label>Data<input type="date" id="rDate" value="${esc(R.date)}" required></label>
         ${t.client ? `<label>Cliente<select id="rClient"><option value="">— escolher —</option>${clients.map(c => `<option value="${esc(c.code)}" ${c.code === R.client ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="__new">+ Nova cliente…</option></select></label>` : ''}
-        ${t.price ? `<label>Desconto (%)<input type="number" id="rDisc" min="0" max="100" step="1" value="${esc(R.disc)}" inputmode="numeric"><small>${R.type === 'Encomenda' ? 'Desconto de consultora (100% = oferta da marca)' : 'Aplica-se a todas as linhas'}</small></label>` : ''}
+        ${t.price ? `<label>${R.type === 'Venda' ? 'Desconto à cliente (%)' : 'Desconto (%)'}<input type="number" id="rDisc" min="0" max="100" step="1" value="${esc(R.disc)}" inputmode="numeric"><small>${R.type === 'Encomenda' ? 'Desconto de consultora (100% = oferta da marca)' : 'Atenção à cliente, sobre o total da conta'}</small></label>` : ''}
       </div>
     </section>
     <section class="card">
@@ -402,6 +401,7 @@ function viewRegister(v) {
         <div id="pResults" class="results" hidden></div>
       </div>
       <div id="lines"></div>
+      <div id="rSum" class="rsum" hidden></div>
       <label>Notas<input id="rNotes" value="${esc(R.notes)}" placeholder="opcional"></label>
     </section>
     <div class="savebar"><div id="totals"></div><button class="btn primary" id="rSave">Guardar</button></div>`;
@@ -418,11 +418,6 @@ function viewRegister(v) {
   if (rc) rc.onchange = () => {
     if (rc.value === '__new') { rc.value = R.client; clientForm(null, c => { R.client = c.code; render(); }); return; }
     R.client = rc.value;
-    // sugere o desconto usado na última venda a esta cliente
-    if (R.type === 'Venda' && R.client) {
-      const last = S.moves.filter(m => m.type === 'Venda' && m.client === R.client).sort(byDateDesc)[0];
-      if (last) { R.disc = Math.round(last.disc * 100); R.lines.forEach(l => l.disc = R.disc); const d = $('#rDisc'); if (d) d.value = R.disc; drawLines(); toast(`Desconto da última venda a esta cliente: ${R.disc}%`); }
-    }
   };
   const rd = $('#rDisc');
   if (rd) rd.oninput = () => { R.disc = Math.min(100, Math.max(0, Number(rd.value) || 0)); R.lines.forEach(l => l.disc = R.disc); drawLines(); };
@@ -468,7 +463,9 @@ function drawLines() {
       </div>
       <div class="line-ctl">
         <label class="mini">Quantidade<div class="stepper"><button type="button" data-d="-1">−</button><input type="number" data-f="qty" value="${l.qty}" step="1" ${R.type === 'Ajuste' ? '' : 'min="1"'} inputmode="numeric"><button type="button" data-d="1">+</button></div></label>
-        ${t.price ? `<label class="mini">PVP €<input type="number" data-f="pvp" value="${l.pvp}" step="0.01" min="0" inputmode="decimal"></label><label class="mini">Desc. %<input type="number" data-f="disc" value="${l.disc}" step="1" min="0" max="100" inputmode="numeric"></label>` : ''}
+        ${t.price ? `<label class="mini">PVP €<input type="number" data-f="pvp" value="${l.pvp}" step="0.01" min="0" inputmode="decimal"></label>${R.type === 'Venda'
+          ? `<label class="mini">Comprei com<select data-f="buy">${[...new Set([...BUY_OPTS, l.buy])].map(o => `<option value="${o}" ${o === l.buy ? 'selected' : ''}>${o}% desc.</option>`).join('')}</select></label>`
+          : `<label class="mini">Desc. %<input type="number" data-f="disc" value="${l.disc}" step="1" min="0" max="100" inputmode="numeric"></label>`}` : ''}
       </div></div>`;
   }).join('') : `<p class="empty">Ainda sem produtos. Procura acima para adicionar.</p>`;
 
@@ -478,7 +475,7 @@ function drawLines() {
     $$('[data-f]', el).forEach(inp => inp.onchange = () => {
       const f = inp.dataset.f; let val = Number(inp.value) || 0;
       if (f === 'qty') val = Math.round(val);
-      if (f === 'disc') val = Math.min(100, Math.max(0, val));
+      if (f === 'disc' || f === 'buy') val = Math.min(100, Math.max(0, val));
       l[f] = val; drawLines();
     });
     $('[data-rm]', el).onclick = () => { R.lines.splice(+el.dataset.i, 1); drawLines(); };
@@ -487,7 +484,20 @@ function drawLines() {
   const ms = R.lines.map(l => ({ type: R.type, qty: l.qty, pvp: l.pvp, disc: l.disc / 100 }));
   const units = ms.reduce((a, m) => a + m.qty, 0);
   const total = ms.reduce((a, m) => a + valueOf(m), 0);
-  const margin = R.type === 'Venda' ? R.lines.reduce((a, l) => a + valueOf({ type: R.type, qty: l.qty, pvp: l.pvp, disc: l.disc / 100 }) - draftCost(l.code, l.qty, l.pvp), 0) : 0;
+  const isSale = R.type === 'Venda';
+  const gross = R.lines.reduce((a, l) => a + l.qty * l.pvp, 0);
+  const costSum = R.lines.reduce((a, l) => a + l.qty * l.pvp * (1 - l.buy / 100), 0);
+  const margin = isSale ? total - costSum : 0;
+  const sumBox = $('#rSum');
+  if (sumBox) {
+    sumBox.hidden = !(isSale && R.lines.length);
+    if (!sumBox.hidden) sumBox.innerHTML =
+      `<div><span>Preço de venda (PVP)</span><b>${eur(gross)}</b></div>` +
+      (R.disc ? `<div><span>Desconto à cliente (${R.disc}%)</span><b>− ${eur(gross - total)}</b></div>` : '') +
+      `<div class="strong"><span>A cliente paga</span><b>${eur(total)}</b></div>` +
+      `<div><span>O meu custo</span><b>− ${eur(costSum)}</b></div>` +
+      `<div class="strong"><span>Lucro estimado</span><b>${eur(margin)}</b></div>`;
+  }
   $('#totals').innerHTML = `<span>${units} un.</span>${t.price ? `<b>${eur(total)}</b>` : ''}${R.type === 'Venda' ? `<small>lucro est. ${eur(margin)}</small>` : ''}`;
 }
 
@@ -499,7 +509,7 @@ async function saveReg() {
   if (R.type === 'Ajuste' && R.lines.some(l => !l.qty)) return toast('No acerto, a quantidade não pode ser 0.', 'err');
   const group = uid();
   const by = userName();
-  const list = R.lines.map(l => ({ group, date: R.date, type: R.type, code: l.code, client: R.client, qty: l.qty, pvp: l.pvp, disc: l.disc / 100, notes: R.notes, by }));
+  const list = R.lines.map(l => ({ group, date: R.date, type: R.type, code: l.code, client: R.client, qty: l.qty, pvp: l.pvp, disc: l.disc / 100, buy: R.type === 'Venda' ? l.buy / 100 : null, notes: R.notes, by }));
   await run(async () => { const saved = await Store.addMoves(list); S.moves.push(...saved); }, `${t.label} registada`);
   S.reg = newReg(R.type); S.reg.date = R.date;
   render();
@@ -570,20 +580,21 @@ function moveForm(id) {
       <div class="three">
         <label>Quantidade<input type="number" name="qty" value="${m.qty}" step="1" required inputmode="numeric"></label>
         <label data-for="price">PVP (€)<input type="number" name="pvp" value="${m.pvp}" step="0.01" min="0" inputmode="decimal"></label>
-        <label data-for="price">Desconto %<input type="number" name="disc" value="${Math.round(m.disc * 100)}" step="1" min="0" max="100" inputmode="numeric"></label>
+        <label data-for="price"><span data-disc-label>Desconto %</span><input type="number" name="disc" value="${Math.round(m.disc * 100)}" step="1" min="0" max="100" inputmode="numeric"></label>
+        <label data-for="sale">Comprei com (% desc.)<input type="number" name="buy" value="${m.buy == null ? '' : Math.round(m.buy * 100)}" step="1" min="0" max="100" inputmode="numeric" placeholder="automático"></label>
       </div>
       <label>Notas<input name="notes" value="${esc(m.notes)}"></label>
       <p class="muted small">Registado por ${esc(m.by || '—')}${m.created ? ' em ' + esc(m.created) : ''}</p>
       <div class="actions"><button type="button" class="btn danger" data-del>Apagar</button><span class="grow"></span><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary">Guardar</button></div>
     </form>`, b => {
     const f = $('#f', b);
-    const sync = () => { const t = TYPES[f.type.value]; $('[data-for=client]', b).hidden = !t.client; $$('[data-for=price]', b).forEach(x => x.hidden = !t.price); };
+    const sync = () => { const t = TYPES[f.type.value]; $('[data-for=client]', b).hidden = !t.client; $$('[data-for=price]', b).forEach(x => x.hidden = !t.price); $('[data-for=sale]', b).hidden = f.type.value !== 'Venda'; $('[data-disc-label]', b).textContent = f.type.value === 'Venda' ? 'Desconto à cliente %' : 'Desconto %'; };
     f.type.onchange = sync; sync();
     f.onsubmit = async e => {
       e.preventDefault();
       const t = TYPES[f.type.value];
       if (t.client && !f.client.value) return toast('Escolhe a cliente.', 'err');
-      const n = Object.assign({}, m, { type: f.type.value, date: f.date.value, code: f.code.value, client: f.client.value, qty: Number(f.qty.value), pvp: Number(f.pvp.value), disc: (Number(f.disc.value) || 0) / 100, notes: f.notes.value });
+      const n = Object.assign({}, m, { type: f.type.value, date: f.date.value, code: f.code.value, client: f.client.value, qty: Number(f.qty.value), pvp: Number(f.pvp.value), disc: (Number(f.disc.value) || 0) / 100, buy: f.type.value === 'Venda' && f.buy.value !== '' ? Number(f.buy.value) / 100 : null, notes: f.notes.value });
       closeModal();
       await run(async () => { const saved = await Store.updateMove(n); S.moves = S.moves.map(x => (x.id === saved.id ? saved : x)); }, 'Movimento guardado');
     };
@@ -778,7 +789,7 @@ async function exportXlsx() {
     await loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
     const wb = XLSX.utils.book_new();
     const prod = S.products.map(p => ({ Código: p.code, Categoria: p.cat, Linha: p.line, Nome: p.name, PVP: p.pvp, Stock: stockOf(p.code), 'Stock mínimo': p.min, Ativo: p.active ? 'Sim' : 'Não', Notas: p.notes }));
-    const mov = [...S.moves].sort((a, b) => a.date.localeCompare(b.date)).map(m => ({ Data: m.date, Tipo: TYPES[m.type].label, Código: m.code, Produto: pName(m.code), Cliente: cName(m.client), Quantidade: m.qty, PVP: m.pvp, Desconto: m.disc, Valor: valueOf(m), 'Lucro est.': marginOfMove(m), 'Efeito no stock': effectOf(m), Notas: m.notes, 'Registado por': m.by }));
+    const mov = [...S.moves].sort((a, b) => a.date.localeCompare(b.date)).map(m => ({ Data: m.date, Tipo: TYPES[m.type].label, Código: m.code, Produto: pName(m.code), Cliente: cName(m.client), Quantidade: m.qty, PVP: m.pvp, Desconto: m.disc, 'Desc. compra': m.buy == null ? '' : m.buy, Valor: valueOf(m), 'Lucro est.': marginOfMove(m), 'Efeito no stock': effectOf(m), Notas: m.notes, 'Registado por': m.by }));
     const cli = S.clients.map(c => { const s = clientStats(c.code); return { Código: c.code, Nome: c.name, Telefone: c.phone, Email: c.email, Compras: s.count, 'Total gasto': round2(s.total), 'Última compra': s.last, Notas: c.notes }; });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(prod), 'Produtos');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mov), 'Movimentos');

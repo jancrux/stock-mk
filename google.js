@@ -10,7 +10,7 @@ const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 
 const TABS = {
   Produtos: ['Código', 'Categoria', 'Linha', 'Nome', 'PVP', 'Stock mínimo', 'Ativo', 'Notas', 'Atualizado em', 'Stock'],
-  Movimentos: ['ID', 'Grupo', 'Data', 'Tipo', 'Código', 'Produto', 'Cliente', 'Quantidade', 'PVP', 'Desconto', 'Valor', 'Efeito no stock', 'Notas', 'Registado por', 'Criado em'],
+  Movimentos: ['ID', 'Grupo', 'Data', 'Tipo', 'Código', 'Produto', 'Cliente', 'Quantidade', 'PVP', 'Desconto', 'Valor', 'Efeito no stock', 'Notas', 'Registado por', 'Criado em', 'Desc. compra'],
   Clientes: ['Código', 'Nome', 'Telefone', 'Email', 'Notas', 'Atualizado em'],
   Config: ['Chave', 'Valor'],
 };
@@ -131,11 +131,11 @@ const productRow = p => [txt(p.code), txt(p.cat), txt(p.line), txt(p.name), p.pv
 const clientRow = c => [txt(c.code), txt(c.name), txt(c.phone), txt(c.email), txt(c.notes), stamp()];
 function moveRow(m, products) {
   const p = products.find(x => x.code === m.code);
-  return [m.id, m.group, m.date, m.type, txt(m.code), txt(p ? p.name : ''), txt(m.client), m.qty, m.pvp, m.disc, valueOf(m), effectOf(m), txt(m.notes), txt(m.by), m.created];
+  return [m.id, m.group, m.date, m.type, txt(m.code), txt(p ? p.name : ''), txt(m.client), m.qty, m.pvp, m.disc, valueOf(m), effectOf(m), txt(m.notes), txt(m.by), m.created, m.buy == null ? '' : m.buy];
 }
 const rowToProduct = x => normProduct({ code: x[0], cat: x[1], line: x[2], name: x[3], pvp: x[4], min: x[5], active: x[6] === '' || x[6] == null ? true : isTrue(x[6]), notes: x[7] });
 const rowToClient = x => normClient({ code: x[0], name: x[1], phone: x[2], email: x[3], notes: x[4] });
-const rowToMove = x => normMove({ id: String(x[0]), group: String(x[1] || x[0]), date: serialToYmd(x[2]), type: String(x[3] || ''), code: x[4], client: x[6], qty: x[7], pvp: x[8], disc: x[9], notes: x[12], by: x[13], created: String(x[14] || '') });
+const rowToMove = x => normMove({ id: String(x[0]), group: String(x[1] || x[0]), date: serialToYmd(x[2]), type: String(x[3] || ''), code: x[4], client: x[6], qty: x[7], pvp: x[8], disc: x[9], notes: x[12], by: x[13], created: String(x[14] || ''), buy: x[15] });
 
 /* ------------------------------ Motor Google ----------------------------- */
 
@@ -181,14 +181,16 @@ const GoogleBackend = {
     const col = (tab, c, pattern, type) => ({ repeatCell: { range: { sheetId: G.tabIds[tab], startRowIndex: 1, startColumnIndex: c, endColumnIndex: c + 1 }, cell: { userEnteredFormat: { numberFormat: { type, pattern } } }, fields: 'userEnteredFormat.numberFormat' } });
     await api(`${SHEETS_API}/${G.sheetId}:batchUpdate`, { method: 'POST', body: { requests: [
       col('Produtos', 4, '#,##0.00 €', 'CURRENCY'),
-      col('Movimentos', 2, 'dd/mm/yyyy', 'DATE'), col('Movimentos', 8, '#,##0.00 €', 'CURRENCY'), col('Movimentos', 9, '0%', 'PERCENT'), col('Movimentos', 10, '#,##0.00 €', 'CURRENCY'),
+      col('Movimentos', 2, 'dd/mm/yyyy', 'DATE'), col('Movimentos', 8, '#,##0.00 €', 'CURRENCY'), col('Movimentos', 9, '0%', 'PERCENT'), col('Movimentos', 10, '#,##0.00 €', 'CURRENCY'), col('Movimentos', 15, '0%', 'PERCENT'),
     ] } });
     await api(`${SHEETS_API}/${G.sheetId}/values/${encodeURIComponent('Produtos!J1')}?valueInputOption=USER_ENTERED`, { method: 'PUT', body: { values: [[STOCK_FORMULA]] } });
+    // coluna acrescentada depois (folhas antigas não a têm): cabeçalho em P1
+    await this.setRow('Movimentos', 1, [TABS.Movimentos[15]], 'P');
   },
 
   async load() {
     if (!G.sheetId) throw new Error('Nenhuma folha escolhida');
-    const ranges = ['Produtos!A2:I', 'Clientes!A2:F', 'Movimentos!A2:O', 'Config!A2:B'].map(r => 'ranges=' + encodeURIComponent(r)).join('&');
+    const ranges = ['Produtos!A2:I', 'Clientes!A2:F', 'Movimentos!A2:P', 'Config!A2:B'].map(r => 'ranges=' + encodeURIComponent(r)).join('&');
     const r = await api(`${SHEETS_API}/${G.sheetId}/values:batchGet?${ranges}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`);
     const [p, c, m, cfg] = r.valueRanges.map(v => v.values || []);
     const config = { costPct: 50 };

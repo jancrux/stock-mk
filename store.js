@@ -41,7 +41,10 @@ function normMove(m) {
   if (type !== 'Ajuste') qty = Math.abs(qty);
   return { id: m.id || uid(), group: m.group || m.id || uid(), date: m.date || todayYmd(), type, code: String(m.code || ''),
     client: t.client ? String(m.client || '') : '', qty, pvp: round2(m.pvp),
-    disc: t.price ? Math.min(1, Math.max(0, Number(m.disc) || 0)) : 1, notes: String(m.notes || ''), by: String(m.by || ''), created: m.created || stamp() };
+    disc: t.price ? Math.min(1, Math.max(0, Number(m.disc) || 0)) : 1,
+    // só nas vendas: desconto com que a consultora comprou o produto (0–1); null = não indicado
+    buy: type === 'Venda' && m.buy !== '' && m.buy != null && !isNaN(Number(m.buy)) ? Math.min(1, Math.max(0, Number(m.buy))) : null,
+    notes: String(m.notes || ''), by: String(m.by || ''), created: m.created || stamp() };
 }
 
 /* ------------------------------ Motor local ------------------------------ */
