@@ -31,8 +31,45 @@ const userName = () => (Store.mode === 'google' ? (G.user && G.user.name) || '' 
 function recompute() {
   S.stock = new Map();
   S.moves.forEach(m => S.stock.set(m.code, (S.stock.get(m.code) || 0) + effectOf(m)));
+  computeCosts();
 }
 const stockOf = code => S.stock.get(code) || 0;
+
+/* Custo real das vendas: cada unidade que sai gasta a unidade mais antiga que entrou (por ordem de data),
+   ao preço a que foi encomendada. Uma venda feita antes de a encomenda chegar fica com o custo dessa encomenda.
+   Sem encomenda registada (ou entrada por acerto), o custo é a % do PVP das Definições. */
+function computeCosts() {
+  const pct = S.config.costPct / 100;
+  S.cost = new Map();   // id da venda → custo
+  S.left = new Map();   // código → custo de cada unidade ainda por vender (null = sem custo conhecido)
+  const byCode = new Map();
+  S.moves.forEach((m, i) => { if (!byCode.has(m.code)) byCode.set(m.code, []); byCode.get(m.code).push({ m, i }); });
+  byCode.forEach((list, code) => {
+    list.sort((a, b) => String(a.m.date).localeCompare(String(b.m.date)) || a.i - b.i);
+    const ins = [], outs = [];
+    list.forEach(({ m }) => {
+      const e = Math.round(effectOf(m));
+      if (e > 0) { const u = m.type === 'Encomenda' && m.qty ? valueOf(m) / Math.abs(m.qty) : null; for (let k = 0; k < e; k++) ins.push(u); }
+      else if (e < 0) outs.push(m);
+    });
+    let p = 0;
+    outs.forEach(m => {
+      let c = 0;
+      for (let k = Math.abs(Math.round(effectOf(m))); k > 0; k--) { const u = p < ins.length ? ins[p++] : null; c += u == null ? m.pvp * pct : u; }
+      if (m.type === 'Venda') S.cost.set(m.id, round2(c));
+    });
+    S.left.set(code, ins.slice(p));
+  });
+}
+/** Lucro estimado de uma venda já registada. */
+const marginOfMove = m => (m.type !== 'Venda' ? 0 : S.cost.has(m.id) ? round2(valueOf(m) - S.cost.get(m.id)) : marginOf(m, S.config.costPct));
+/** Custo estimado de uma linha ainda por guardar: usa as unidades em stock e, a partir daí, a % do PVP. */
+function draftCost(code, qty, pvp) {
+  const left = S.left.get(code) || [], pct = S.config.costPct / 100;
+  let c = 0;
+  for (let k = 0; k < qty; k++) c += left[k] == null ? pvp * pct : left[k];
+  return round2(c);
+}
 
 function toast(msg, kind = '') {
   const t = $('#toast');
@@ -140,7 +177,7 @@ function viewHome(v) {
   const months = [...new Set(sales.map(m => m.date.slice(0, 7)))].sort().slice(-6);
   if (!months.includes(ym)) months.push(ym);
   if (months.length > 6) months.shift();
-  const byMonth = months.map(k => { const l = sales.filter(m => m.date.slice(0, 7) === k); return { k, v: sum(l, valueOf), mg: sum(l, m => marginOf(m, cost)) }; });
+  const byMonth = months.map(k => { const l = sales.filter(m => m.date.slice(0, 7) === k); return { k, v: sum(l, valueOf), mg: sum(l, marginOfMove) }; });
   const maxV = Math.max(1, ...byMonth.map(x => x.v));
 
   // mais vendidos (sempre)
@@ -155,7 +192,7 @@ function viewHome(v) {
       <div class="kpi"><span>Em stock</span><b>${units}</b><small>unidades</small></div>
       <div class="kpi"><span>Valor do stock</span><b>${eur(valuePvp)}</b><small>a PVP</small></div>
       <div class="kpi"><span>Vendas em ${esc(monthName(ym).split(' ')[0])}</span><b>${eur(sum(monthSales, valueOf))}</b><small>${monthSales.length} produtos</small></div>
-      <div class="kpi"><span>Lucro estimado</span><b>${eur(sum(monthSales, m => marginOf(m, cost)))}</b><small>custo = ${cost}% do PVP</small></div>
+      <div class="kpi"><span>Lucro estimado</span><b>${eur(sum(monthSales, marginOfMove))}</b><small>pelo custo das encomendas</small></div>
     </section>
     ${neg.length ? `<button class="alert err" data-goto-stock="negativo"><b>${neg.length} produtos com stock negativo.</b> Saiu mais do que entrou: falta registar encomendas ou acertar o stock. <u>Ver lista</u></button>` : ''}
     ${low.length ? `<button class="alert warn" data-goto-stock="baixo"><b>${low.length} produtos abaixo do stock mínimo.</b> <u>Ver lista</u></button>` : ''}
@@ -450,7 +487,7 @@ function drawLines() {
   const ms = R.lines.map(l => ({ type: R.type, qty: l.qty, pvp: l.pvp, disc: l.disc / 100 }));
   const units = ms.reduce((a, m) => a + m.qty, 0);
   const total = ms.reduce((a, m) => a + valueOf(m), 0);
-  const margin = ms.reduce((a, m) => a + marginOf(m, cost), 0);
+  const margin = R.type === 'Venda' ? R.lines.reduce((a, l) => a + valueOf({ type: R.type, qty: l.qty, pvp: l.pvp, disc: l.disc / 100 }) - draftCost(l.code, l.qty, l.pvp), 0) : 0;
   $('#totals').innerHTML = `<span>${units} un.</span>${t.price ? `<b>${eur(total)}</b>` : ''}${R.type === 'Venda' ? `<small>lucro est. ${eur(margin)}</small>` : ''}`;
 }
 
@@ -671,7 +708,7 @@ function viewSettings(v) {
     </section>
     <section class="card">
       <h3>Cálculo do lucro</h3>
-      <label>Custo de compra (% do PVP)<input type="number" id="costPct" min="0" max="100" step="1" value="${esc(S.config.costPct)}" inputmode="numeric"><small>Usado para estimar o lucro das vendas. Por omissão 50% (desconto de consultora).</small></label>
+      <label>Custo de compra (% do PVP)<input type="number" id="costPct" min="0" max="100" step="1" value="${esc(S.config.costPct)}" inputmode="numeric"><small>O lucro usa o custo real das encomendas de cada produto. Esta percentagem só se usa quando o produto vendido não tem encomenda registada. Por omissão 50% (desconto de consultora).</small></label>
     </section>
     <section class="card">
       <h3>Exportar</h3>
@@ -685,7 +722,7 @@ function viewSettings(v) {
   if (lu) lu.onchange = () => { try { localStorage.setItem('mk_local_user', lu.value.trim()); } catch (e) {} toast('Nome guardado', 'ok'); };
   $('#costPct', v).onchange = async e => {
     const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
-    await run(async () => { await Store.setConfig('costPct', val); S.config.costPct = val; }, 'Guardado');
+    await run(async () => { await Store.setConfig('costPct', val); S.config.costPct = val; recompute(); }, 'Guardado');
   };
   on('reset', async () => {
     if (!(await confirmBox('Apagar tudo o que fizeste no modo local e voltar aos dados do Excel?', 'Repor'))) return;
@@ -741,7 +778,7 @@ async function exportXlsx() {
     await loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
     const wb = XLSX.utils.book_new();
     const prod = S.products.map(p => ({ Código: p.code, Categoria: p.cat, Linha: p.line, Nome: p.name, PVP: p.pvp, Stock: stockOf(p.code), 'Stock mínimo': p.min, Ativo: p.active ? 'Sim' : 'Não', Notas: p.notes }));
-    const mov = [...S.moves].sort((a, b) => a.date.localeCompare(b.date)).map(m => ({ Data: m.date, Tipo: TYPES[m.type].label, Código: m.code, Produto: pName(m.code), Cliente: cName(m.client), Quantidade: m.qty, PVP: m.pvp, Desconto: m.disc, Valor: valueOf(m), 'Lucro est.': marginOf(m, S.config.costPct), 'Efeito no stock': effectOf(m), Notas: m.notes, 'Registado por': m.by }));
+    const mov = [...S.moves].sort((a, b) => a.date.localeCompare(b.date)).map(m => ({ Data: m.date, Tipo: TYPES[m.type].label, Código: m.code, Produto: pName(m.code), Cliente: cName(m.client), Quantidade: m.qty, PVP: m.pvp, Desconto: m.disc, Valor: valueOf(m), 'Lucro est.': marginOfMove(m), 'Efeito no stock': effectOf(m), Notas: m.notes, 'Registado por': m.by }));
     const cli = S.clients.map(c => { const s = clientStats(c.code); return { Código: c.code, Nome: c.name, Telefone: c.phone, Email: c.email, Compras: s.count, 'Total gasto': round2(s.total), 'Última compra': s.last, Notas: c.notes }; });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(prod), 'Produtos');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mov), 'Movimentos');
